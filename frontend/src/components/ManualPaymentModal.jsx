@@ -51,7 +51,7 @@ export default function ManualPaymentModal({
       name: 'Studio Plan',
       pricePKR: 'PKR 6,700',
       credits: '3,000,000 characters',
-      features: '30 Custom Voices • 7,000 chars/gen • Turbo V3 + Commercial Rights'
+      features: '30 Custom Voices • 50,000 chars/gen • Turbo V3 + Commercial Rights'
     }
   };
 

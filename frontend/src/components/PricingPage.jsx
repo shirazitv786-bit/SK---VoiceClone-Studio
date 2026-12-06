@@ -126,7 +126,7 @@ const DEFAULT_PLANS = [
     features: [
       'Priority 24h Email Support',
       'Unlimited Downloads & 1 month of conversion history',
-      'Maximum 7,000 characters per regular generation',
+      'Maximum 50,000 characters per regular generation',
       '30 cloned reference voice credits',
       '60+ AI voices and 6+ languages',
       'Max 4 queued tasks',
@@ -456,7 +456,7 @@ export default function PricingPage({
                   <td className="p-4 text-center font-bold text-indigo-900 bg-indigo-50/20">5,000 chars</td>
                   <td className="p-4 text-center">5,000 chars</td>
                   <td className="p-4 text-center">6,000 chars</td>
-                  <td className="p-4 text-center font-bold text-zinc-900">7,000 chars</td>
+                  <td className="p-4 text-center font-bold text-zinc-900">50,000 chars</td>
                 </tr>
                 <tr>
                   <td className="p-4 font-semibold text-zinc-900">Cloned Voice Slots</td>
