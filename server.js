@@ -132,6 +132,43 @@ async function getDynamicPlanMaxChars(planName) {
   return (planName && planName.toLowerCase() !== 'free') ? 15000 : 2500;
 }
 
+/**
+ * One-time migration (2026-12-06): Studio plan character limit 7,000 -> 50,000.
+ * The live limit is read from the DB `plans_config` row when one exists, so
+ * changing the code defaults alone would not change the live limit. If the
+ * saved Studio plan still has the old default (exactly 7000), raise it to
+ * 50000 (and update its feature text). Runs on every boot but only ever
+ * changes the old-default value, so an admin-set value is never touched.
+ */
+async function migrateStudioCharLimit() {
+  try {
+    const plansSetting = await prisma.systemSetting.findUnique({
+      where: { key: 'plans_config' }
+    });
+    if (!plansSetting || !plansSetting.value) return;
+    const parsed = JSON.parse(plansSetting.value);
+    if (!Array.isArray(parsed)) return;
+    const studio = parsed.find(p =>
+      (p.id && String(p.id).trim().toLowerCase() === 'studio') ||
+      (p.name && String(p.name).trim().toLowerCase() === 'studio')
+    );
+    if (!studio || parseInt(studio.maxCharsPerGen, 10) !== 7000) return;
+    studio.maxCharsPerGen = 50000;
+    if (Array.isArray(studio.features)) {
+      studio.features = studio.features.map(f =>
+        String(f).replace('Maximum 7,000 characters per regular generation', 'Maximum 50,000 characters per regular generation')
+      );
+    }
+    await prisma.systemSetting.update({
+      where: { key: 'plans_config' },
+      data: { value: JSON.stringify(parsed) }
+    });
+    console.log('[Plans Migration] Studio plan limit raised 7,000 -> 50,000 chars.');
+  } catch (e) {
+    console.warn('[Plans Migration Error]:', e.message);
+  }
+}
+
 // Ensure required application directories and data files exist
 const voicesDir = path.join(__dirname, 'voices');
 const audioDir = path.join(__dirname, 'audio');
@@ -1205,6 +1242,9 @@ const server = app.listen(PORT, async () => {
 
   // Ensure superadmin account and default settings exist
   await bootstrapSuperadmin();
+
+  // One-time migration: Studio plan character limit 7,000 -> 50,000
+  await migrateStudioCharLimit();
 
   // Initialize temporary audio storage 24-hour auto-delete scheduler
   initScheduledCleanup({ intervalMinutes: 30, olderThanHours: 24 });
