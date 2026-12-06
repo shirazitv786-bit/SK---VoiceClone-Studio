@@ -506,40 +506,53 @@ async def synthesize_speech_async(
             else:
                 log_msg(f"[EDGE-TTS Notice] Single stream attempt failed ({last_err}). Seamlessly trying sentence chunk synthesis...")
 
-        # Multi-chunk path for longer scripts: sequential chunk processing prevents cloud rate limiting
-        chunks = split_text_into_chunks(clean_text, max_chars=450)
+        # Multi-chunk path for longer scripts: PARALLEL chunk synthesis.
+        # Speed fix 2026-12-06: the old code generated chunks ONE BY ONE
+        # (sequential await in a for loop), so a long script took the SUM
+        # of all chunk times. Now up to 4 chunks synthesize concurrently
+        # (asyncio.Semaphore(4)) and chunks are bigger (650 chars), so a
+        # long script takes roughly total_time / 4. Concurrency is capped
+        # at 4 to stay well clear of Edge TTS rate limiting.
+        chunks = split_text_into_chunks(clean_text, max_chars=650)
         temp_dir = tempfile.mkdtemp(prefix="fast_tts_chunks_")
-        chunk_files = []
-        all_chunks_ok = True
         chunk_err = None
 
-        try:
-            for i, c_text in enumerate(chunks):
-                c_path = os.path.join(temp_dir, f"chunk_{i:04d}.mp3")
-                chunk_saved = False
-                for chunk_attempt in range(2):
-                    try:
-                        c = edge_tts.Communicate(
-                            text=c_text,
-                            voice=neural_voice_id,
-                            rate=rate_str,
-                            pitch=pitch_str,
-                            volume=vol_str
-                        )
-                        await asyncio.wait_for(c.save(c_path), timeout=45.0)
-                        if os.path.isfile(c_path) and os.path.getsize(c_path) > 0:
-                            chunk_saved = True
-                            break
-                    except Exception as ce:
-                        chunk_err = ce
-                        log_msg(f"[EDGE-TTS Notice] Chunk {i + 1}/{len(chunks)} attempt {chunk_attempt + 1} error: {ce or type(ce).__name__}. Retrying...")
-                        await asyncio.sleep(0.3)
+        async def _synth_chunk(idx, c_text):
+            c_path = os.path.join(temp_dir, f"chunk_{idx:04d}.mp3")
+            last_err = None
+            for chunk_attempt in range(2):
+                try:
+                    c = edge_tts.Communicate(
+                        text=c_text,
+                        voice=neural_voice_id,
+                        rate=rate_str,
+                        pitch=pitch_str,
+                        volume=vol_str
+                    )
+                    await asyncio.wait_for(c.save(c_path), timeout=90.0)
+                    if os.path.isfile(c_path) and os.path.getsize(c_path) > 0:
+                        return idx, c_path, True, None
+                except Exception as ce:
+                    last_err = ce
+                    log_msg(f"[EDGE-TTS Notice] Chunk {idx + 1}/{len(chunks)} attempt {chunk_attempt + 1} error: {ce or type(ce).__name__}. Retrying...")
+                    await asyncio.sleep(0.3)
+            return idx, None, False, last_err
 
-                if chunk_saved:
-                    chunk_files.append(c_path)
-                else:
-                    all_chunks_ok = False
-                    break
+        async def _synth_chunk_bounded(sem, idx, c_text):
+            async with sem:
+                return await _synth_chunk(idx, c_text)
+
+        try:
+            sem = asyncio.Semaphore(4)
+            results = await asyncio.gather(
+                *[_synth_chunk_bounded(sem, i, t) for i, t in enumerate(chunks)]
+            )
+            results.sort(key=lambda r: r[0])
+            chunk_files = [r[1] for r in results if r[2]]
+            failed = [r for r in results if not r[2]]
+            if failed:
+                chunk_err = failed[0][3]
+            all_chunks_ok = not failed and len(chunk_files) == len(chunks)
 
             if all_chunks_ok and chunk_files:
                 concat_mp3_files(chunk_files, output_file_path)
