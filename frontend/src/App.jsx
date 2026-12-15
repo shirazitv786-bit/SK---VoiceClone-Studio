@@ -4,6 +4,7 @@ import Navbar from './components/Navbar';
 import HomePage from './components/HomePage';
 import PricingPage from './components/PricingPage';
 import StudioPage from './components/StudioPage';
+import KokoroPage from './components/KokoroPage';
 import UserDashboard from './components/UserDashboard';
 import AdminDashboard from './components/AdminDashboard';
 import VoicesPage from './components/VoicesPage';
@@ -26,6 +27,7 @@ const API_BASE = isLocalDev ? 'http://localhost:5000' : '';
  *   '/voices'    -> 'voices'
  *   '/pricing'   -> 'pricing'
  *   '/studio'    -> 'studio'
+ *   '/kokoro'    -> 'kokoro'
  *   '/dashboard' -> 'dashboard'
  *   '/admin'     -> 'admin'
  *   '/login'     -> 'login'
@@ -36,6 +38,7 @@ const getPageFromPath = (path) => {
   if (cleanPath === '/voices') return 'voices';
   if (cleanPath === '/pricing') return 'pricing';
   if (cleanPath === '/studio') return 'studio';
+  if (cleanPath === '/kokoro') return 'kokoro';
   if (cleanPath === '/dashboard') return 'dashboard';
   if (cleanPath === '/admin') return 'admin';
   if (cleanPath === '/login' || cleanPath === '/signin') return 'login';
@@ -71,6 +74,11 @@ const updateSeoMetadata = (page) => {
       url: `${origin}/studio`,
       title: 'Neural Audio Workstation & Speech Studio | SK - VoiceClone Studio',
       description: 'Professional online neural voice synthesis and vocal cloning studio. Modulate speed, pitch, cadence, and human breath pauses in real-time.'
+    },
+    kokoro: {
+      url: `${origin}/kokoro`,
+      title: 'Kokoro Voices — 54 Natural AI Voices | SK - VoiceClone Studio',
+      description: 'Generate lifelike speech with 54 Kokoro voices across American and British English, Hindi, Spanish, French and more.'
     },
     dashboard: {
       url: `${origin}/dashboard`,
@@ -242,7 +250,7 @@ export default function App() {
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const initialPath = getPageFromPath(window.location.pathname);
-      if ((initialPath === 'studio' || initialPath === 'dashboard') && !user) {
+      if ((initialPath === 'studio' || initialPath === 'kokoro' || initialPath === 'dashboard') && !user) {
         setActivePage('home');
         window.history.replaceState({ page: 'home' }, '', '/');
         handleOpenAuth('login');
@@ -250,7 +258,7 @@ export default function App() {
         setActivePage('home');
         window.history.replaceState({ page: 'home' }, '', '/');
       } else {
-        const expectedPath = initialPath === 'pricing' ? '/pricing' : initialPath === 'studio' ? '/studio' : initialPath === 'dashboard' ? '/dashboard' : initialPath === 'admin' ? '/admin' : '/';
+        const expectedPath = initialPath === 'pricing' ? '/pricing' : initialPath === 'studio' ? '/studio' : initialPath === 'kokoro' ? '/kokoro' : initialPath === 'dashboard' ? '/dashboard' : initialPath === 'admin' ? '/admin' : '/';
         if (window.location.pathname !== expectedPath) {
           window.history.replaceState({ page: initialPath }, '', expectedPath);
         }
@@ -262,7 +270,7 @@ export default function App() {
   useEffect(() => {
     const handlePopState = () => {
       const targetPage = getPageFromPath(window.location.pathname);
-      if ((targetPage === 'studio' || targetPage === 'dashboard') && !user) {
+      if ((targetPage === 'studio' || targetPage === 'kokoro' || targetPage === 'dashboard') && !user) {
         setActivePage('home');
         window.history.replaceState({ page: 'home' }, '', '/');
         handleOpenAuth('login');
@@ -369,7 +377,7 @@ export default function App() {
       localStorage.removeItem('sk_voiceclone_auth_user');
       delete axios.defaults.headers.common['Authorization'];
     } catch (e) {}
-    if (activePage === 'studio' || activePage === 'dashboard' || activePage === 'admin') {
+    if (activePage === 'studio' || activePage === 'kokoro' || activePage === 'dashboard' || activePage === 'admin') {
       setActivePage('home');
       if (typeof window !== 'undefined') {
         window.history.pushState({ page: 'home' }, '', '/');
@@ -430,7 +438,7 @@ export default function App() {
     fetchPlans();
     refreshUser();
 
-    if ((page === 'studio' || page === 'dashboard') && !user) {
+    if ((page === 'studio' || page === 'kokoro' || page === 'dashboard') && !user) {
       handleOpenAuth('login');
       return;
     }
@@ -441,7 +449,7 @@ export default function App() {
     }
 
     setActivePage(page);
-    const targetPath = page === 'voices' ? '/voices' : page === 'pricing' ? '/pricing' : page === 'studio' ? '/studio' : page === 'dashboard' ? '/dashboard' : page === 'admin' ? '/admin' : '/';
+    const targetPath = page === 'voices' ? '/voices' : page === 'pricing' ? '/pricing' : page === 'studio' ? '/studio' : page === 'kokoro' ? '/kokoro' : page === 'dashboard' ? '/dashboard' : page === 'admin' ? '/admin' : '/';
 
     if (typeof window !== 'undefined') {
       if (window.location.pathname !== targetPath) {
@@ -532,6 +540,27 @@ export default function App() {
           )
         )}
 
+        {activePage === 'kokoro' && (
+          user ? (
+            <KokoroPage
+              user={user}
+              onDeductCredits={handleDeductCredits}
+              onNavigate={handleNavigate}
+              onOpenManualPayment={handleOpenManualPayment}
+              theme={theme}
+              serverOnline={serverOnline}
+              dynamicPlans={plans}
+              onRefreshUser={refreshUser}
+            />
+          ) : (
+            <HomePage
+              onNavigate={handleNavigate}
+              onOpenAuth={handleOpenAuth}
+              user={user}
+            />
+          )
+        )}
+
         {activePage === 'dashboard' && (
           user ? (
             <UserDashboard
@@ -598,7 +627,7 @@ export default function App() {
       </main>
 
       {/* Shared Footer across public pages (hidden on studio, dashboard, and admin workspaces) */}
-      {!['studio', 'dashboard', 'admin'].includes(activePage) && (
+      {!['studio', 'kokoro', 'dashboard', 'admin'].includes(activePage) && (
         <Footer onNavigate={handleNavigate} />
       )}
 
