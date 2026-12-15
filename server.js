@@ -1342,6 +1342,14 @@ app.post('/api/kokoro/generate', ttsLimiter, optionalAuth, async (req, res) => {
     createdAt: Date.now()
   });
 
+  // Kokoro synthesis is roughly real-time on CPU, so a long script takes
+  // far longer than Railway's 5-minute no-data HTTP limit. Answer 202 at
+  // once and synthesize in the background; the client polls
+  // /api/job-status/:jobId (activeJobs) until completed/failed. This keeps
+  // the full plan character limit usable instead of capping Kokoro lower.
+  res.status(202).json({ success: true, jobId: jobId, status: 'generating' });
+
+  (async () => {
   try {
     console.log(`[Kokoro] Synthesizing voice "${voice.id}" (${voice.lang}) for device ${deviceId} [Job: ${jobId}]...`);
     const t0 = Date.now();
@@ -1436,17 +1444,7 @@ app.post('/api/kokoro/generate', ttsLimiter, optionalAuth, async (req, res) => {
       }
     }, 30 * 60 * 1000);
 
-    if (!res.headersSent) {
-      return res.json({
-        success: true,
-        jobId: jobId,
-        audioUrl: audioUrl,
-        historyRecord: historyEntry,
-        duration: `${(elapsedMs / 1000).toFixed(2)}s`,
-        charsUsed: scriptLength,
-        remainingCredits: remainingCredits
-      });
-    }
+    // Completion is reported via job-status polling (202 was already sent).
   } catch (error) {
     activeJobs.set(jobId, {
       id: jobId,
@@ -1462,15 +1460,9 @@ app.post('/api/kokoro/generate', ttsLimiter, optionalAuth, async (req, res) => {
     }, 10 * 60 * 1000);
 
     console.error('[Kokoro] Synthesis failed:', error.message);
-    if (!res.headersSent) {
-      return res.status(500).json({
-        success: false,
-        jobId: jobId,
-        error: 'Kokoro voice generation failed.',
-        details: error.message
-      });
-    }
+    // Response already sent (202); failure is reported via job-status polling.
   }
+  })();
 });
 
 /**
