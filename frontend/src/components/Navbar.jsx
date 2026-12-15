@@ -37,6 +37,7 @@ export default function Navbar({
     { id: 'home', label: 'Home' },
     { id: 'voices', label: 'Voices' },
     ...(user ? [{ id: 'studio', label: 'Studio' }] : []),
+    ...(user ? [{ id: 'kokoro', label: 'Kokoro Voices' }] : []),
     { id: 'pricing', label: 'Pricing' },
     ...(user ? [{ id: 'dashboard', label: 'Dashboard' }] : []),
     ...(user && (user.role === 'admin' || user.role === 'superadmin') ? [{ id: 'admin', label: 'Admin' }] : [])
