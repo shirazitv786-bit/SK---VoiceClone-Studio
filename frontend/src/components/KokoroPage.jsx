@@ -591,17 +591,38 @@ export default function KokoroPage({
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
 
+      // Server answers 202 immediately (long Kokoro jobs outlive Railway's
+      // 5-minute HTTP limit); poll job-status until the audio is ready.
+      let result = response.data;
+      if (result && result.status === 'generating') {
+        const deadline = Date.now() + 90 * 60 * 1000;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 3000));
+          const st = await axios.get(`${API_BASE}/api/job-status/${tempJobId}`, {
+            headers: token ? { Authorization: `Bearer ${token}` } : {}
+          });
+          const job = st.data && st.data.job;
+          if (job && job.status === 'completed' && job.audioUrl) { result = job; break; }
+          if (job && job.status === 'failed') {
+            throw new Error(job.error || 'Kokoro voice generation failed.');
+          }
+        }
+        if (!result || !result.audioUrl) {
+          throw new Error('Generation is taking unusually long. It may still finish — check your history in a few minutes.');
+        }
+      }
+
       try {
         localStorage.removeItem(pendingKey);
       } catch (e) {}
 
-      if (response.data && response.data.audioUrl) {
-        const fullAudioUrl = `${API_BASE}${response.data.audioUrl}`;
+      if (result && result.audioUrl) {
+        const fullAudioUrl = `${API_BASE}${result.audioUrl}`;
         setAudioUrl(fullAudioUrl);
 
         if (onDeductCredits) {
-          if (response.data.remainingCredits !== undefined && response.data.remainingCredits !== null) {
-            onDeductCredits(response.data.remainingCredits, true);
+          if (result.remainingCredits !== undefined && result.remainingCredits !== null) {
+            onDeductCredits(result.remainingCredits, true);
           } else {
             onDeductCredits(jobItem.text.length, false);
           }
@@ -609,14 +630,14 @@ export default function KokoroPage({
         if (onRefreshUser) onRefreshUser();
 
         const newRecord = {
-          id: response.data.historyRecord?.id || response.data.id || tempJobId,
+          id: result.historyRecord?.id || result.id || tempJobId,
           userId: user?.id || null,
           userEmail: user?.email || null,
           deviceId: devId,
           timestamp: new Date().toISOString(),
           text: jobItem.text.length > 120 ? jobItem.text.substring(0, 120) + '...' : jobItem.text,
           referenceVoice: jobItem.referenceVoice,
-          audioUrl: response.data.audioUrl,
+          audioUrl: result.audioUrl,
           speed: jobItem.speed,
           pause: jobItem.pause,
           status: 'ready'
