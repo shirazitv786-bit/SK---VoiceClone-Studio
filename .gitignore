@@ -34,3 +34,7 @@ npm-debug.log*
 Thumbs.db
 .vscode/
 .idea/
+
+# Kokoro model files (downloaded at build/runtime, never committed)
+models/
+audio/kokoro-previews/

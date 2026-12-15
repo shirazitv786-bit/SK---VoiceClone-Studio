@@ -1053,6 +1053,427 @@ app.post(['/api/clone-voice', '/api/generate'], ttsLimiter, optionalAuth, async 
 });
 
 /**
+ * =============================================================================
+ * KOKORO VOICES (separate page/engine; Studio Edge voices untouched)
+ * Kokoro-82M v1.0 preset voices via kokoro_runner.py (CPU, no cloning).
+ * Credits, plan character limits, auth and history behave exactly like the
+ * Studio /api/generate endpoint: 1 credit per character for signed-in users.
+ * =============================================================================
+ */
+const KOKORO_PREFIX_META = {
+  af: { group: 'American English', lang: 'en-us', label: 'American' },
+  am: { group: 'American English', lang: 'en-us', label: 'American' },
+  bf: { group: 'British English', lang: 'en-gb', label: 'British' },
+  bm: { group: 'British English', lang: 'en-gb', label: 'British' },
+  ef: { group: 'Spanish', lang: 'es', label: 'Spanish' },
+  em: { group: 'Spanish', lang: 'es', label: 'Spanish' },
+  ff: { group: 'French', lang: 'fr-fr', label: 'French' },
+  hf: { group: 'Hindi', lang: 'hi', label: 'Hindi' },
+  hm: { group: 'Hindi', lang: 'hi', label: 'Hindi' },
+  if: { group: 'Italian', lang: 'it', label: 'Italian' },
+  im: { group: 'Italian', lang: 'it', label: 'Italian' },
+  jf: { group: 'Japanese', lang: 'ja', label: 'Japanese' },
+  jm: { group: 'Japanese', lang: 'ja', label: 'Japanese' },
+  pf: { group: 'Brazilian Portuguese', lang: 'pt-br', label: 'Brazilian Portuguese' },
+  pm: { group: 'Brazilian Portuguese', lang: 'pt-br', label: 'Brazilian Portuguese' },
+  zf: { group: 'Mandarin Chinese', lang: 'zh', label: 'Mandarin' },
+  zm: { group: 'Mandarin Chinese', lang: 'zh', label: 'Mandarin' }
+};
+
+// All 54 Kokoro-82M v1.0 preset voices, best-graded first within each group
+const KOKORO_VOICE_IDS = [
+  'af_heart', 'af_bella', 'af_nicole', 'af_aoede', 'af_kore', 'af_sarah', 'af_nova',
+  'af_sky', 'af_alloy', 'af_jessica', 'af_river',
+  'am_michael', 'am_fenrir', 'am_puck', 'am_echo', 'am_eric', 'am_liam',
+  'am_onyx', 'am_adam', 'am_santa',
+  'bf_emma', 'bf_isabella', 'bf_alice', 'bf_lily',
+  'bm_george', 'bm_fable', 'bm_lewis', 'bm_daniel',
+  'ef_dora', 'em_alex', 'em_santa',
+  'ff_siwis',
+  'hf_alpha', 'hf_beta', 'hm_omega', 'hm_psi',
+  'if_sara', 'im_nicola',
+  'jf_alpha', 'jf_gongitsune', 'jf_nezumi', 'jf_tebukuro', 'jm_kumo',
+  'pf_dora', 'pm_alex', 'pm_santa',
+  'zf_xiaobei', 'zf_xiaoni', 'zf_xiaoxiao', 'zf_xiaoyi',
+  'zm_yunjian', 'zm_yunxi', 'zm_yunxia', 'zm_yunyang'
+];
+
+const KOKORO_VOICES = KOKORO_VOICE_IDS.map((id) => {
+  const meta = KOKORO_PREFIX_META[id.slice(0, 2)];
+  const rawName = id.split('_')[1] || id;
+  const name = rawName.charAt(0).toUpperCase() + rawName.slice(1);
+  const gender = id[1] === 'f' ? 'Female' : 'Male';
+  return {
+    id,
+    name,
+    gender,
+    group: meta.group,
+    lang: meta.lang,
+    displayName: `${name} — ${meta.label} ${gender}`
+  };
+});
+const KOKORO_VOICE_MAP = new Map(KOKORO_VOICES.map((v) => [v.id, v]));
+
+const kokoroPreviewDir = path.join(audioDir, 'kokoro-previews');
+if (!fs.existsSync(kokoroPreviewDir)) fs.mkdirSync(kokoroPreviewDir, { recursive: true });
+
+// Kokoro loads a ~1GB model per process and synthesizes at roughly real-time
+// speed on CPU, so generations are serialized (one at a time) to protect RAM.
+// Extra requests wait in line instead of spawning parallel model processes.
+let kokoroQueueTail = Promise.resolve();
+const runKokoroSerialized = (taskFn) => {
+  const run = kokoroQueueTail.then(taskFn, taskFn);
+  kokoroQueueTail = run.catch(() => {});
+  return run;
+};
+
+/**
+ * Spawn kokoro_runner.py for one synthesis (mirrors runDirectRunner).
+ * options: { speed: multiplier 0.5-2.0, pause: seconds between chunks }
+ */
+const runKokoroRunner = ({ text, voice, lang, targetAudioPath, options }) => {
+  return new Promise((resolve, reject) => {
+    const pythonBin = getPythonExecutable();
+    const runnerScript = path.join(__dirname, 'kokoro_runner.py');
+    const timestamp = Date.now();
+    const tempScriptPath = path.join(tempDir, `temp_kokoro_script_${timestamp}_${Math.random().toString(36).substring(7)}.txt`);
+    const tempOptionsPath = path.join(tempDir, `temp_kokoro_opts_${timestamp}_${Math.random().toString(36).substring(7)}.json`);
+
+    fs.writeFileSync(tempScriptPath, text.trim(), 'utf8');
+    fs.writeFileSync(tempOptionsPath, JSON.stringify(options || {}), 'utf8');
+
+    const args = [runnerScript, tempScriptPath, voice, lang, targetAudioPath, tempOptionsPath];
+
+    // Kokoro CPU synthesis is roughly real-time (~60ms/char measured locally,
+    // plus model load). Allow generous headroom for long scripts.
+    const runnerTimeoutMs = Math.max(180000, Math.min(3600000, Math.ceil((text || '').length * 150) + 120000));
+    const execOptions = {
+      cwd: __dirname,
+      timeout: runnerTimeoutMs,
+      maxBuffer: 10 * 1024 * 1024,
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUNBUFFERED: '1'
+      }
+    };
+
+    execFile(pythonBin, args, execOptions, (error, stdout, stderr) => {
+      if (fs.existsSync(tempScriptPath)) {
+        try { fs.unlinkSync(tempScriptPath); } catch (e) {}
+      }
+      if (fs.existsSync(tempOptionsPath)) {
+        try { fs.unlinkSync(tempOptionsPath); } catch (e) {}
+      }
+
+      if (error) {
+        let cleanErr = stderr || error.message;
+        const failMatch = (stdout || '').match(/Voice generation failed:\s*(.+)/) ||
+          (stderr || '').match(/Voice generation failed:\s*(.+)/);
+        if (failMatch && failMatch[1]) {
+          cleanErr = failMatch[1].trim();
+        }
+        return reject(new Error(cleanErr));
+      }
+      resolve({ success: true, stdout });
+    });
+  });
+};
+
+/**
+ * GET /api/kokoro/voices
+ * Lists the 54 Kokoro preset voices grouped by language/accent.
+ */
+app.get('/api/kokoro/voices', (req, res) => {
+  const groups = [];
+  const byGroup = new Map();
+  for (const voice of KOKORO_VOICES) {
+    if (!byGroup.has(voice.group)) {
+      const entry = { group: voice.group, lang: voice.lang, voices: [] };
+      byGroup.set(voice.group, entry);
+      groups.push(entry);
+    }
+    byGroup.get(voice.group).voices.push(voice);
+  }
+  return res.json({ success: true, voices: KOKORO_VOICES, groups, totalVoices: KOKORO_VOICES.length });
+});
+
+const KOKORO_PREVIEW_TEXT = {
+  'en-us': (name) => `Hello, this is ${name}, one of the Kokoro voices. Natural, warm and clear.`,
+  'en-gb': (name) => `Hello, this is ${name}, one of the Kokoro voices. Natural, warm and clear.`,
+  'es': () => 'Hola, esta es una de las voces de Kokoro. Natural, cálida y clara.',
+  'fr-fr': () => 'Bonjour, voici une des voix de Kokoro. Naturelle, chaleureuse et claire.',
+  'hi': () => 'नमस्ते, यह कोकोरो की एक आवाज़ है। स्वाभाविक, गर्म और स्पष्ट।',
+  'it': () => 'Ciao, questa è una delle voci di Kokoro. Naturale, calda e chiara.',
+  'ja': () => 'こんにちは、これはココロの声の一つです。自然で温かく、明瞭です。',
+  'pt-br': () => 'Olá, esta é uma das vozes do Kokoro. Natural, calorosa e clara.',
+  'zh': () => '你好，这是 Kokoro 的声音之一。自然、温暖、清晰。'
+};
+
+/**
+ * POST /api/kokoro/preview
+ * Free short voice sample, generated on demand once per voice and then
+ * served from the audio/kokoro-previews cache. No credits are charged
+ * (mirrors the Studio page's free "Listen Sample" preview).
+ */
+app.post('/api/kokoro/preview', ttsLimiter, optionalAuth, async (req, res) => {
+  const voiceId = (req.body?.voice || '').trim();
+  const voice = KOKORO_VOICE_MAP.get(voiceId);
+  if (!voice) {
+    return res.status(400).json({ success: false, error: 'Unknown Kokoro voice.' });
+  }
+
+  const previewFilename = `${voice.id}.mp3`;
+  const previewPath = path.join(kokoroPreviewDir, previewFilename);
+  const previewUrl = `/audio/kokoro-previews/${previewFilename}`;
+
+  if (fs.existsSync(previewPath) && fs.statSync(previewPath).size > 0) {
+    return res.json({ success: true, audioUrl: previewUrl, voice: voice.id, cached: true });
+  }
+
+  try {
+    const previewText = (KOKORO_PREVIEW_TEXT[voice.lang] || KOKORO_PREVIEW_TEXT['en-us'])(voice.name);
+    await runKokoroSerialized(() => {
+      // Re-check inside the queue: a parallel request may have created it
+      if (fs.existsSync(previewPath) && fs.statSync(previewPath).size > 0) return Promise.resolve();
+      return runKokoroRunner({
+        text: previewText,
+        voice: voice.id,
+        lang: voice.lang,
+        targetAudioPath: previewPath,
+        options: { speed: 1.0, pause: 0.22 }
+      });
+    });
+    return res.json({ success: true, audioUrl: previewUrl, voice: voice.id, cached: false });
+  } catch (error) {
+    console.error('[Kokoro] Preview failed:', error.message);
+    return res.status(500).json({ success: false, error: 'Kokoro preview failed.', details: error.message });
+  }
+});
+
+/**
+ * POST /api/kokoro/generate
+ * Kokoro synthesis with the exact Studio rules: optional auth, plan
+ * maxCharsPerGen limit, suspended-account block, 1 credit per character
+ * for signed-in users, active-job tracking and generation history record.
+ */
+app.post('/api/kokoro/generate', ttsLimiter, optionalAuth, async (req, res) => {
+  const {
+    text,
+    voice: voiceInput,
+    speed = 0,
+    pause = 0.22,
+    deviceId = 'anonymous'
+  } = req.body;
+
+  if (!text || !text.trim()) {
+    return res.status(400).json({ error: 'Text prompt is required.' });
+  }
+
+  const voice = KOKORO_VOICE_MAP.get((voiceInput || '').trim());
+  if (!voice) {
+    return res.status(400).json({ success: false, error: 'Please select a valid Kokoro voice.' });
+  }
+
+  const scriptLength = text.trim().length;
+
+  // Maximum script length check against dynamic subscription plan limits
+  const userPlan = req.user ? (req.user.plan || 'Free') : 'Free';
+  const maxAllowedChars = await getDynamicPlanMaxChars(userPlan);
+  if (scriptLength > maxAllowedChars) {
+    return res.status(400).json({
+      success: false,
+      error: `Script length (${scriptLength.toLocaleString()} characters) exceeds the maximum allowed limit of ${maxAllowedChars.toLocaleString()} characters for your ${userPlan} plan.`
+    });
+  }
+
+  // Account Status & Credit verification for authenticated users
+  if (req.user) {
+    req.user = await checkAndExpireUser(req.user);
+
+    if (req.user.status === 'suspended') {
+      return res.status(403).json({
+        success: false,
+        error: 'Your account has been suspended by an administrator. Generation is disabled.'
+      });
+    }
+
+    if (req.user.credits < scriptLength) {
+      const isExpired = req.user.plan === 'Free' && req.user.credits === 0;
+      return res.status(402).json({
+        success: false,
+        error: isExpired
+          ? 'Your 30-day character credits subscription has expired. Please upgrade or renew your package on the Pricing page to continue generating voiceovers.'
+          : `Insufficient credits. This generation requires ${scriptLength.toLocaleString()} characters, but your account only has ${req.user.credits.toLocaleString()} credits. Please upgrade your package on the Pricing page.`
+      });
+    }
+  }
+
+  const timestamp = Date.now();
+  const rawJobId = req.body.jobId;
+  const jobId = (rawJobId && typeof rawJobId === 'string' && rawJobId.startsWith('conv_'))
+    ? rawJobId
+    : `conv_${timestamp}`;
+  const audioFilename = `output_${timestamp}_kokoro.mp3`;
+  const targetAudioPath = path.join(audioDir, audioFilename);
+  const audioUrl = `/audio/${audioFilename}`;
+  const referenceVoiceLabel = `Kokoro: ${voice.displayName}`;
+
+  // Studio speed slider is a percentage (-30..+30); Kokoro takes a multiplier
+  const speedPercent = Math.max(-30, Math.min(30, parseInt(speed) || 0));
+  const optionsPayload = {
+    speed: Math.max(0.5, Math.min(2.0, 1 + speedPercent / 100)),
+    pause: Math.max(0, Math.min(1.5, parseFloat(pause) || 0.22))
+  };
+
+  // Register in activeJobs so frontend polling can see in-progress generation
+  activeJobs.set(jobId, {
+    id: jobId,
+    deviceId: deviceId,
+    userId: req.user ? req.user.id : null,
+    timestamp: new Date().toISOString(),
+    text: text.trim().length > 120 ? text.trim().substring(0, 120) + '...' : text.trim(),
+    referenceVoice: referenceVoiceLabel,
+    audioUrl: audioUrl,
+    speed: speedPercent,
+    pitch: 0,
+    pause: optionsPayload.pause,
+    status: 'generating',
+    createdAt: Date.now()
+  });
+
+  try {
+    console.log(`[Kokoro] Synthesizing voice "${voice.id}" (${voice.lang}) for device ${deviceId} [Job: ${jobId}]...`);
+    const t0 = Date.now();
+    await runKokoroSerialized(() => runKokoroRunner({
+      text: text.trim(),
+      voice: voice.id,
+      lang: voice.lang,
+      targetAudioPath: targetAudioPath,
+      options: optionsPayload
+    }));
+
+    const elapsedMs = Date.now() - t0;
+    console.log(`[Kokoro] Completed in ${elapsedMs}ms: ${audioFilename} [Job: ${jobId}]`);
+
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+    const historyEntry = {
+      id: jobId,
+      userId: req.user ? req.user.id : null,
+      deviceId: deviceId,
+      timestamp: new Date().toISOString(),
+      expiresAt: expiresAt.toISOString(),
+      isExpired: false,
+      text: text.trim().length > 120 ? text.trim().substring(0, 120) + '...' : text.trim(),
+      referenceVoice: referenceVoiceLabel,
+      audioUrl: audioUrl,
+      speed: speedPercent,
+      pitch: 0,
+      pause: optionsPayload.pause,
+      status: 'ready'
+    };
+
+    // Atomically deduct credits and record in PostgreSQL database if authenticated
+    let remainingCredits = req.user ? req.user.credits : null;
+    if (req.user) {
+      try {
+        const updated = await prisma.user.update({
+          where: { id: req.user.id },
+          data: { credits: { decrement: scriptLength } },
+          select: { credits: true }
+        });
+        remainingCredits = updated.credits;
+      } catch (e) {
+        console.warn('[DB Error] Credit deduction failed:', e.message);
+      }
+    }
+
+    try {
+      await prisma.generation.create({
+        data: {
+          id: jobId,
+          userId: req.user ? req.user.id : null,
+          deviceId: deviceId,
+          text: text.trim().slice(0, 500),
+          referenceVoice: referenceVoiceLabel,
+          audioUrl: audioUrl,
+          speed: speedPercent,
+          pitch: 0,
+          pause: optionsPayload.pause,
+          charsUsed: scriptLength,
+          expiresAt: expiresAt,
+          isExpired: false
+        }
+      });
+    } catch (e) {
+      // Non-blocking log
+    }
+
+    // Retain completed job in memory for 30 minutes so reloaded clients / polling can fetch it
+    const completedJob = {
+      id: jobId,
+      userId: req.user ? req.user.id : null,
+      deviceId: deviceId,
+      timestamp: new Date().toISOString(),
+      status: 'completed',
+      audioUrl: audioUrl,
+      historyRecord: historyEntry,
+      duration: `${(elapsedMs / 1000).toFixed(2)}s`,
+      charsUsed: scriptLength,
+      remainingCredits: remainingCredits,
+      referenceVoice: referenceVoiceLabel,
+      text: historyEntry.text,
+      speed: speedPercent,
+      pitch: 0,
+      pause: optionsPayload.pause,
+      completedAt: Date.now()
+    };
+    activeJobs.set(jobId, completedJob);
+    setTimeout(() => {
+      if (activeJobs.has(jobId) && activeJobs.get(jobId).status === 'completed') {
+        activeJobs.delete(jobId);
+      }
+    }, 30 * 60 * 1000);
+
+    if (!res.headersSent) {
+      return res.json({
+        success: true,
+        jobId: jobId,
+        audioUrl: audioUrl,
+        historyRecord: historyEntry,
+        duration: `${(elapsedMs / 1000).toFixed(2)}s`,
+        charsUsed: scriptLength,
+        remainingCredits: remainingCredits
+      });
+    }
+  } catch (error) {
+    activeJobs.set(jobId, {
+      id: jobId,
+      deviceId: deviceId,
+      status: 'failed',
+      error: error.message || 'Kokoro voice generation failed.',
+      failedAt: Date.now()
+    });
+    setTimeout(() => {
+      if (activeJobs.has(jobId) && activeJobs.get(jobId).status === 'failed') {
+        activeJobs.delete(jobId);
+      }
+    }, 10 * 60 * 1000);
+
+    console.error('[Kokoro] Synthesis failed:', error.message);
+    if (!res.headersSent) {
+      return res.status(500).json({
+        success: false,
+        jobId: jobId,
+        error: 'Kokoro voice generation failed.',
+        details: error.message
+      });
+    }
+  }
+});
+
+/**
  * GET /api/audio/download/:id
  * Secure download endpoint with 24-hour retention window verification
  */

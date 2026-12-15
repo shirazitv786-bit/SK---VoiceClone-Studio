@@ -21,6 +21,7 @@
       "inputs": [{ "step": "install" }],
       "commands": [
         "npx prisma generate",
+        "python3 -c \"import os,urllib.request; os.makedirs('models/kokoro',exist_ok=True); [urllib.request.urlretrieve('https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/'+f,'models/kokoro/'+f) for f in ('kokoro-v1.0.onnx','voices-v1.0.bin') if not os.path.exists('models/kokoro/'+f)]\"",
         "npm run build"
       ]
     }

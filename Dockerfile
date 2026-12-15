@@ -28,6 +28,16 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
+# Download Kokoro-82M model files into the image (325MB + 28MB, Apache-2.0).
+# Done before COPY so the layer stays cached; kokoro_runner.py also has a
+# runtime-download fallback if these are ever missing.
+RUN mkdir -p /app/models/kokoro \
+    && curl -fsSL --retry 3 -o /app/models/kokoro/kokoro-v1.0.onnx \
+       https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx \
+    && curl -fsSL --retry 3 -o /app/models/kokoro/voices-v1.0.bin \
+       https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin \
+    && ls -la /app/models/kokoro/
+
 # Copy all application files before npm install so postinstall build succeeds
 COPY . .
 

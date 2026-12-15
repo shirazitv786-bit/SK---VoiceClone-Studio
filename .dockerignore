@@ -13,3 +13,5 @@ audio/*.mp3
 !audio/.gitkeep
 temp/*
 !temp/.gitkeep
+models/
+audio/kokoro-previews/
